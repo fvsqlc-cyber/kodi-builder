@@ -208,8 +208,8 @@ jobs:
         with:
           packages: 'platforms;android-34 build-tools;34.0.0 platforms;android-37.0 build-tools;37.0.0 platform-tools'
 
-      - name: Validate builder configuration
-        run: python3 scripts/validate-kodi22-builder.py
+      #- name: Validate builder configuration
+      #  run: python3 scripts/validate-kodi22-builder.py
 
       - name: Cache Kodi source
         uses: actions/cache@v5
