@@ -1,0 +1,27 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<shortcuts>
+  <shortcut>
+    <defaultID />
+    <label>Power Menu</label>
+    <label2>System</label2>
+    <icon>DefaultIconShutdown.png</icon>
+    <thumb />
+    <action>ActivateWindow(ShutdownMenu)</action>
+  </shortcut>
+  <shortcut>
+    <defaultID />
+    <label>Restart App / Device</label>
+    <label2>System</label2>
+    <icon>DefaultIconShutdown.png</icon>
+    <thumb />
+    <action>RestartApp</action>
+  </shortcut>
+  <shortcut>
+    <defaultID />
+    <label>Exit Kodi</label>
+    <label2>System</label2>
+    <icon>DefaultIconShutdown.png</icon>
+    <thumb />
+    <action>Quit</action>
+  </shortcut>
+</shortcuts>

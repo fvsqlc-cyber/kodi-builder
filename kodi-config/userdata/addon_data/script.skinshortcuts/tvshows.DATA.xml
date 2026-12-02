@@ -1,0 +1,59 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<shortcuts>
+  <shortcut>
+    <defaultID />
+    <label>Search</label>
+    <label2>POV</label2>
+    <icon>DefaultAddonsSearch.png</icon>
+    <thumb />
+    <action>ActivateWindow(Videos,"plugin://plugin.video.pov/?mode=search.get_key_id&amp;media_type=tvshow",return)</action>
+  </shortcut>
+  <shortcut>
+    <defaultID />
+    <label>Trending Recent</label>
+    <label2>POV</label2>
+    <icon>DefaultTVShows.png</icon>
+    <thumb />
+    <action>ActivateWindow(Videos,"plugin://plugin.video.pov/?mode=build_tvshow_list&amp;action=tmdb_tv_trending_recent",return)</action>
+  </shortcut>
+  <shortcut>
+    <defaultID />
+    <label>Popular</label>
+    <label2>POV</label2>
+    <icon>DefaultTVShows.png</icon>
+    <thumb />
+    <action>ActivateWindow(Videos,"plugin://plugin.video.pov/?mode=build_tvshow_list&amp;action=tmdb_tv_popular",return)</action>
+  </shortcut>
+  <shortcut>
+    <defaultID />
+    <label>Premieres</label>
+    <label2>POV</label2>
+    <icon>DefaultTVShows.png</icon>
+    <thumb />
+    <action>ActivateWindow(Videos,"plugin://plugin.video.pov/?mode=build_tvshow_list&amp;action=tmdb_tv_premieres",return)</action>
+  </shortcut>
+  <shortcut>
+    <defaultID />
+    <label>Because You Watched</label>
+    <label2>POV</label2>
+    <icon>DefaultTVShows.png</icon>
+    <thumb />
+    <action>ActivateWindow(Videos,"plugin://plugin.video.pov/?mode=build_tvshow_list&amp;action=trakt_recommendations",return)</action>
+  </shortcut>
+  <shortcut>
+    <defaultID />
+    <label>In Progress Episodes</label>
+    <label2>POV</label2>
+    <icon>DefaultTVShows.png</icon>
+    <thumb />
+    <action>ActivateWindow(Videos,"plugin://plugin.video.pov/?mode=build_in_progress_episode",return)</action>
+  </shortcut>
+  <shortcut>
+    <defaultID />
+    <label>Next Episodes</label>
+    <label2>POV</label2>
+    <icon>DefaultTVShows.png</icon>
+    <thumb />
+    <action>ActivateWindow(Videos,"plugin://plugin.video.pov/?mode=build_next_episode",return)</action>
+  </shortcut>
+</shortcuts>

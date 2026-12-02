@@ -1,1 +1,43 @@
-
+<?xml version='1.0' encoding='UTF-8'?>
+<shortcuts>
+  <shortcut>
+    <defaultID>movies</defaultID>
+    <label>Movies</label>
+    <label2>Video Add-on</label2>
+    <icon>DefaultMovies.png</icon>
+    <thumb />
+    <action>ActivateWindow(Videos,"plugin://plugin.video.pov/?mode=navigator.main&amp;action=MovieList",return)</action>
+  </shortcut>
+  <shortcut>
+    <defaultID>tvshows</defaultID>
+    <label>TV Shows</label>
+    <label2>Video Add-on</label2>
+    <icon>DefaultTVShows.png</icon>
+    <thumb />
+    <action>ActivateWindow(Videos,"plugin://plugin.video.pov/?mode=navigator.main&amp;action=TVShowList",return)</action>
+  </shortcut>
+  <shortcut>
+    <defaultID>sports</defaultID>
+    <label>Sports</label>
+    <label2>Video Add-on</label2>
+    <icon>DefaultAddonVideo.png</icon>
+    <thumb />
+    <action>ActivateWindow(Videos,"plugin://plugin.video.madtitansports/",return)</action>
+  </shortcut>
+  <shortcut>
+    <defaultID>settings</defaultID>
+    <label>Settings</label>
+    <label2>System</label2>
+    <icon>DefaultAddonService.png</icon>
+    <thumb />
+    <action>ActivateWindow(Settings)</action>
+  </shortcut>
+  <shortcut>
+    <defaultID>power</defaultID>
+    <label>Power</label>
+    <label2>System</label2>
+    <icon>DefaultIconShutdown.png</icon>
+    <thumb />
+    <action>ActivateWindow(ShutdownMenu)</action>
+  </shortcut>
+</shortcuts>
