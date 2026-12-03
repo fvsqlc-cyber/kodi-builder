@@ -89,6 +89,41 @@ jobs:
           ls -la "${{ github.workspace }}/kodi-config/"
           ls -la "${{ github.workspace }}/kodi-config/userdata/" 2>/dev/null || true
 
+      - name: Patch bundle for Android (search shortcuts, add-on paths)
+        run: |
+          set -euo pipefail
+          CFG="${{ github.workspace }}/kodi-config"
+          SS="$CFG/userdata/addon_data/script.skinshortcuts"
+
+          # 1. POV 6.x has no 'search.get_key_id' mode; its search screen is 'search_history'
+          if [ -d "$SS" ]; then
+            sed -i \
+              -e 's|mode=search\.get_key_id&amp;media_type=movie|mode=search_history\&amp;action=movie|g' \
+              -e 's|mode=search\.get_key_id&amp;media_type=tvshow|mode=search_history\&amp;action=tvshow|g' \
+              "$SS"/*.DATA.xml
+            # skinshortcuts looks for <skin id>.properties; bundle has a misspelled copy
+            if [ -f "$SS/skin.artic.zephyr.mod.properties" ] && [ ! -f "$SS/skin.arctic.zephyr.mod.properties" ]; then
+              cp "$SS/skin.artic.zephyr.mod.properties" "$SS/skin.arctic.zephyr.mod.properties"
+            fi
+          fi
+
+          # 2. Add-ons baked into the APK live at special://xbmc/addons, not special://home/addons.
+          #    POV and TMDb Helper hardcode the home path for their own files (settings.xml,
+          #    scraper modules, bundled players), so point them at the APK copy.
+          for a in plugin.video.pov plugin.video.themoviedb.helper; do
+            [ -d "$CFG/addons/$a" ] || continue
+            find "$CFG/addons/$a" -name '*.py' -exec sed -i \
+              -e 's|special://home/addons/packages/|__KEEP_PKG__|g' \
+              -e 's|special://home/addons/|special://xbmc/addons/|g' \
+              -e 's|__KEEP_PKG__|special://home/addons/packages/|g' {} +
+          done
+
+          # Fail the build if the bad search shortcut survived
+          if grep -rq 'search\.get_key_id' "$SS" 2>/dev/null; then
+            echo "❌ search.get_key_id still present"; exit 1
+          fi
+          echo "✅ Bundle patched for Android"
+
       - name: Workflow revision marker
         run: |
           echo "WORKFLOW_REV=2026-12-03-bundle-inject-v1"
@@ -341,6 +376,7 @@ jobs:
                           "addon_data/script.skinshortcuts/settings.DATA.xml",
                           "addon_data/script.skinshortcuts/power.DATA.xml",
                           "addon_data/script.skinshortcuts/skin.artic.zephyr.mod.properties",
+                          "addon_data/script.skinshortcuts/skin.arctic.zephyr.mod.properties",
                       ]:
                           out.append(f'  CUtil::CopyUserDataIfNeeded("special://masterprofile/", "{rel}");')
               p.write_text("\n".join(out) + "\n")
