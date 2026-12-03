@@ -6,7 +6,7 @@ on:
       branch:
         description: 'Kodi release to build'
         required: true
-        default: 'Piers'
+        default: 'Omega'
         type: choice
         options:
           - Piers
@@ -71,9 +71,24 @@ jobs:
       - name: Checkout config repo
         uses: actions/checkout@v5
 
+      - name: Download and extract kodi-bundle.zip from v1.0-bundle release
+        run: |
+          set -euo pipefail
+          BUNDLE_URL="https://github.com/fvsqlc-cyber/kodi-builder/releases/download/v1.0-bundle/kodi-bundle.zip"
+          echo "⬇️ Downloading kodi-bundle.zip from $BUNDLE_URL..."
+          curl -fL --retry 3 --retry-delay 5 "$BUNDLE_URL" -o /tmp/kodi-bundle.zip
+          mkdir -p "${{ github.workspace }}/kodi-config"
+          unzip -o -q /tmp/kodi-bundle.zip -d "${{ github.workspace }}/kodi-config/"
+          rm -f /tmp/kodi-bundle.zip
+          # Remove any stale generated skinshortcut cache files if present
+          rm -f "${{ github.workspace }}/kodi-config/addons/skin.arctic.zephyr.mod/1080i/script-skinshortcuts-"*.xml
+          echo "✅ Extracted kodi-bundle.zip into kodi-config/"
+          ls -la "${{ github.workspace }}/kodi-config/"
+          ls -la "${{ github.workspace }}/kodi-config/userdata/" 2>/dev/null || true
+
       - name: Workflow revision marker
         run: |
-          echo "WORKFLOW_REV=2026-05-04-keystore-failsafe-v2"
+          echo "WORKFLOW_REV=2026-12-03-bundle-inject-v1"
 
       - name: Diagnostic preflight
         if: github.event.inputs.debug_mode == 'true'
@@ -175,7 +190,6 @@ jobs:
             autoconf libtool pkg-config yasm ccache \
             libgl1-mesa-dev libgles2-mesa-dev \
             gperf default-jre imagemagick
-          # Install cmake 3.25+ required by Kodi depends
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y cmake --no-install-recommends 2>/dev/null || true
           cmake --version
           echo "✅ System packages installed"
@@ -208,9 +222,6 @@ jobs:
         with:
           packages: 'platforms;android-34 build-tools;34.0.0 platforms;android-37.0 build-tools;37.0.0 platform-tools'
 
-      #- name: Validate builder configuration
-      #  run: python3 scripts/validate-kodi22-builder.py
-
       - name: Cache Kodi source
         uses: actions/cache@v5
         with:
@@ -226,7 +237,6 @@ jobs:
             echo "📦 Updating existing source..."
             git -C ~/kodi fetch origin "$SOURCE_REF"
             git -C ~/kodi checkout "$SOURCE_REF"
-            # Ensure cached source is deterministic and not carrying prior run patches
             git -C ~/kodi reset --hard "origin/$SOURCE_REF"
             git -C ~/kodi clean -fd
           else
@@ -245,8 +255,6 @@ jobs:
       - name: Patch Android looper API for newer NDK
         run: |
           set -euo pipefail
-          # NDK r28+ marks ALooper_pollAll unavailable; Kodi branches still using it
-          # fail to compile. ALooper_pollOnce is the supported equivalent signature.
           mapfile -t LOOPER_FILES < <(grep -RIl "ALooper_pollAll(" ~/kodi/xbmc/platform/android || true)
           if [ ${#LOOPER_FILES[@]} -eq 0 ]; then
             echo "ℹ️ No ALooper_pollAll usage found under xbmc/platform/android"
@@ -268,9 +276,6 @@ jobs:
             echo "ℹ️ FileFactory.cpp not found at expected path, skipping optical patch"
             exit 0
           fi
-          # FileFactory includes CDDAFile.h unconditionally on some branches, but the
-          # build disables optical/cdio for Android. Guard the include to match
-          # ENABLE_OPTICAL=OFF and avoid pulling cdio headers.
           sed -i 's@#include "CDDAFile.h"@#if defined(HAS_OPTICAL_DRIVE)\n#include "CDDAFile.h"\n#endif@' "$FILE"
           echo "Verification of CDDA include guard in FileFactory.cpp:"
           grep -n 'CDDAFile.h\|HAS_OPTICAL_DRIVE' "$FILE" | head -20 || true
@@ -282,15 +287,12 @@ jobs:
           CDDB_HDR=~/kodi/xbmc/network/cddb.h
 
           if [ -f "$MUSIC_DB" ]; then
-            # Avoid pulling cddb.h (which pulls cdio) when optical is disabled.
             sed -i 's@#include "network/cddb.h"@#if defined(HAS_OPTICAL_DRIVE)\n#include "network/cddb.h"\n#endif@' "$MUSIC_DB"
             echo "Patched MusicDatabase.cpp include guard:"
             grep -n 'network/cddb.h\|HAS_OPTICAL_DRIVE' "$MUSIC_DB" | head -20 || true
           fi
 
           if [ -f "$CDDB_HDR" ]; then
-            # Defensive: if another TU still includes cddb.h with optical off, forward declare
-            # CCdInfo instead of hard including cdioSupport.h.
             sed -i 's@#include "storage/cdioSupport.h"@#if defined(HAS_OPTICAL_DRIVE)\n#include "storage/cdioSupport.h"\n#else\nnamespace MEDIA_DETECT { class CCdInfo; }\n#endif@' "$CDDB_HDR"
             echo "Patched cddb.h include guard:"
             grep -n 'cdioSupport.h\|MEDIA_DETECT\|HAS_OPTICAL_DRIVE' "$CDDB_HDR" | head -30 || true
@@ -305,33 +307,44 @@ jobs:
             exit 0
           fi
 
-          # Add #include for CUtil (needed for CopyUserDataIfNeeded)
           if ! grep -q 'Util.h' "$PLATFORM_CPP"; then
             sed -i '/#include "ServiceBroker.h"/a #include "Util.h"' "$PLATFORM_CPP"
           fi
 
-          # Inject CopyUserDataIfNeeded calls after the SSL_CERT_FILE setenv line.
-          # This mirrors what iOS does in PlatformDarwinEmbedded.cpp — copying
-          # bundled config files from APK assets (special://xbmc/userdata/) to the
-          # writable profile (special://masterprofile/) on first launch only.
-          MARKER='setenv("SSL_CERT_FILE"'
-          if grep -q "$MARKER" "$PLATFORM_CPP" && ! grep -q "CopyUserDataIfNeeded" "$PLATFORM_CPP"; then
-            sed -i "/$MARKER/a\\
-          \\
-            \/\/ Copy bundled userdata config files to profile on first launch\\
-            CUtil::CopyUserDataIfNeeded(\"special://masterprofile/\", \"advancedsettings.xml\");\\
-            CUtil::CopyUserDataIfNeeded(\"special://masterprofile/\", \"sources.xml\");\\
-            CUtil::CopyUserDataIfNeeded(\"special://masterprofile/\", \"guisettings.xml\");\\
-            CUtil::CopyUserDataIfNeeded(\"special://masterprofile/\", \"addon_data/script.skinshortcuts/mainmenu.DATA.xml\");\\
-            CUtil::CopyUserDataIfNeeded(\"special://masterprofile/\", \"addon_data/script.skinshortcuts/movies.DATA.xml\");\\
-            CUtil::CopyUserDataIfNeeded(\"special://masterprofile/\", \"addon_data/script.skinshortcuts/tvshows.DATA.xml\");\\
-            CUtil::CopyUserDataIfNeeded(\"special://masterprofile/\", \"addon_data/script.skinshortcuts/settings.DATA.xml\");\\
-            CUtil::CopyUserDataIfNeeded(\"special://masterprofile/\", \"addon_data/script.skinshortcuts/power.DATA.xml\");\\
-            CUtil::CopyUserDataIfNeeded(\"special://masterprofile/\", \"addon_data/script.skinshortcuts/skin.artic.zephyr.mod.properties\");" "$PLATFORM_CPP"
-            echo "✅ Patched PlatformAndroid.cpp with CopyUserDataIfNeeded calls"
-          else
-            echo "ℹ️ PlatformAndroid.cpp already patched or marker not found"
-          fi
+          python3 - << 'PYEOF'
+          from pathlib import Path
+          p = Path.home() / "kodi/xbmc/platform/android/PlatformAndroid.cpp"
+          text = p.read_text()
+          marker = 'setenv("SSL_CERT_FILE"'
+          if marker in text and "CopyUserDataIfNeeded" not in text:
+              lines = text.splitlines()
+              out = []
+              for line in lines:
+                  out.append(line)
+                  if marker in line:
+                      out.append("")
+                      out.append('  // Copy bundled userdata config files to profile on first launch')
+                      for rel in [
+                          "advancedsettings.xml",
+                          "sources.xml",
+                          "guisettings.xml",
+                          "Database/Addons33.db",
+                          "addon_data/plugin.video.pov/settings.xml",
+                          "addon_data/plugin.video.themoviedb.helper/settings.xml",
+                          "addon_data/script.embuary.info/settings.xml",
+                          "addon_data/script.skinshortcuts/mainmenu.DATA.xml",
+                          "addon_data/script.skinshortcuts/movies.DATA.xml",
+                          "addon_data/script.skinshortcuts/tvshows.DATA.xml",
+                          "addon_data/script.skinshortcuts/settings.DATA.xml",
+                          "addon_data/script.skinshortcuts/power.DATA.xml",
+                          "addon_data/script.skinshortcuts/skin.artic.zephyr.mod.properties",
+                      ]:
+                          out.append(f'  CUtil::CopyUserDataIfNeeded("special://masterprofile/", "{rel}");')
+              p.write_text("\n".join(out) + "\n")
+              print("✅ Patched PlatformAndroid.cpp with CopyUserDataIfNeeded calls")
+          else:
+              print("ℹ️ PlatformAndroid.cpp already patched or marker not found")
+          PYEOF
           grep -n "CopyUserDataIfNeeded\|Util.h" "$PLATFORM_CPP" || true
 
       - name: Apply custom app name
@@ -355,8 +368,6 @@ jobs:
           ICON="${{ github.workspace }}/kodi-config/icon.png"
           if [ -f "$ICON" ]; then
             echo "🖼️ Applying custom icon to all branding images..."
-
-            # --- 1. Android launcher icons (res/drawable-*/) ---
             MEDIA=~/kodi/tools/android/packaging/media
             declare -A LAUNCHER_SIZES=(
               [drawable-ldpi]=36 [drawable-mdpi]=48 [drawable-hdpi]=72
@@ -367,33 +378,15 @@ jobs:
                 convert "$ICON" -resize "${LAUNCHER_SIZES[$d]}x${LAUNCHER_SIZES[$d]}" "$MEDIA/$d/ic_launcher.png"
               fi
             done
-            echo "  ✅ ic_launcher.png — all density buckets"
-
-            # --- 2. Android TV banner (drawable-xhdpi/banner.png) [320x180] ---
             if [ -d "$MEDIA/drawable-xhdpi" ]; then
               convert "$ICON" -resize 320x180 -background none -gravity center -extent 320x180 "$MEDIA/drawable-xhdpi/banner.png"
-              echo "  ✅ banner.png — Android TV banner"
             fi
-
-            # --- 3. media/ icon files (bundled in APK assets) ---
             for size in 16 32 48 80 120 256; do
               convert "$ICON" -resize "${size}x${size}" ~/kodi/media/icon${size}x${size}.png
             done
-            echo "  ✅ icon16-256.png — media icons"
-
-            # --- 4. media/banner.png [320x180] ---
             convert "$ICON" -resize 320x180 -background none -gravity center -extent 320x180 ~/kodi/media/banner.png
-            echo "  ✅ banner.png — media banner"
-
-            # --- 5. media/vendor_icon.png [128x128] ---
             convert "$ICON" -resize 128x128 ~/kodi/media/vendor_icon.png
-            echo "  ✅ vendor_icon.png"
-
-            # --- 6. media/vendor_logo.png [465x128] ---
-            # This is a wide logo. Center the icon on a transparent 465x128 canvas.
             convert "$ICON" -resize 128x128 -background none -gravity center -extent 465x128 ~/kodi/media/vendor_logo.png
-            echo "  ✅ vendor_logo.png"
-
             echo "✅ Custom icon applied to all branding images"
           else
             echo "ℹ️ No custom icon found (kodi-config/icon.png) — using default"
@@ -404,63 +397,54 @@ jobs:
           SPLASH="${{ github.workspace }}/kodi-config/splash.png"
           if [ -f "$SPLASH" ]; then
             echo "🖼️ Applying custom splash..."
-            # Kodi has two splash images:
-            # 1. media/splash.jpg — the in-app splash shown by Kodi itself (bundled in assets) [1920x1080]
-            # 2. media/applaunch_screen.png — the Android launch drawable (shown instantly by OS) [1920x1080]
-            # Both live in the source media/ dir and get packaged via different paths.
-            # Resize to 1920x1080 and convert to proper formats.
             convert "$SPLASH" -resize 1920x1080 -background black -gravity center -extent 1920x1080 ~/kodi/media/splash.jpg
             convert "$SPLASH" -resize 1920x1080 -background black -gravity center -extent 1920x1080 ~/kodi/media/applaunch_screen.png
-            echo "✅ Splash applied (both in-app and Android launch screen)"
+            echo "✅ Splash applied"
           else
             echo "ℹ️ No custom splash found (kodi-config/splash.png) — using default"
           fi
 
-      - name: Stage pre-installed addons
+      - name: Stage pre-installed addons (from bundle + addons.txt)
         run: |
           ADDONS_FILE="${{ github.workspace }}/kodi-config/addons.txt"
-          if [ ! -f "$ADDONS_FILE" ]; then
-            echo "ℹ️ No addons.txt found — skipping"
-            exit 0
-          fi
+          BUNDLED_ADDONS="${{ github.workspace }}/kodi-config/addons"
           COUNT=0
           ADDON_STAGE=~/staged-addons
           mkdir -p "$ADDON_STAGE"
-          while IFS= read -r url || [ -n "$url" ]; do
-            url="$(echo "$url" | xargs)"
-            [ -z "$url" ] || [[ "$url" == \#* ]] && continue
-            fname=$(basename "$url")
-            echo "  ⬇️ $fname from $url"
-            if curl -L --retry 3 --retry-delay 5 \
-                 -H "User-Agent: Mozilla/5.0 (Linux; Android) Kodi" \
-                 -o "/tmp/$fname" "$url" 2>&1; then
-              if [ -f "/tmp/$fname" ] && file "/tmp/$fname" | grep -q "Zip"; then
-                unzip -o -q "/tmp/$fname" -d "$ADDON_STAGE/" 2>/dev/null || true
-                echo "  ✅ Extracted $fname"
-              else
-                echo "  ⚠️ Downloaded file is not a valid zip: /tmp/$fname"
-                file "/tmp/$fname" 2>/dev/null || true
-              fi
-              rm -f "/tmp/$fname"
-              COUNT=$((COUNT+1))
-            else
-              echo "  ❌ Failed to download: $url"
-            fi
-          done < "$ADDONS_FILE"
-          echo "Staged addon directories:"
-          ls -la "$ADDON_STAGE/" 2>/dev/null || echo "  (empty)"
-          echo "✅ $COUNT addon(s) staged in $ADDON_STAGE"
 
-          # --- Integrate staged addons into the Kodi source tree ---
-          # Three things must happen BEFORE cmake runs for addons to be
-          # included in the APK:
-          #
-          # 1. Addon files must be in ~/kodi/addons/<addon_id>/
-          # 2. The addon must be listed in cmake/installdata/common/addons.txt
-          #    (cmake only copies explicitly listed addon directories into the
-          #    build tree — there is NO wildcard addons/*)
-          # 3. The addon must be registered in system/addon-manifest.xml
-          #    (Kodi ignores addon files not listed in the manifest)
+          # 1. Copy all addons extracted from kodi-bundle.zip into stage
+          if [ -d "$BUNDLED_ADDONS" ]; then
+            for d in "$BUNDLED_ADDONS"/*/; do
+              [ -d "$d" ] || continue
+              id=$(basename "$d")
+              cp -a "$d" "$ADDON_STAGE/"
+              echo "  📦 Staged bundled addon: $id"
+            done
+          fi
+
+          # 2. Download any additional addon ZIPs from addons.txt (if not already bundled)
+          if [ -f "$ADDONS_FILE" ]; then
+            while IFS= read -r url || [ -n "$url" ]; do
+              url="$(echo "$url" | xargs)"
+              [ -z "$url" ] || [[ "$url" == \#* ]] && continue
+              fname=$(basename "$url")
+              echo "  ⬇️ $fname from $url"
+              if curl -L --retry 3 --retry-delay 5 \
+                   -H "User-Agent: Mozilla/5.0 (Linux; Android) Kodi" \
+                   -o "/tmp/$fname" "$url" 2>&1; then
+                if [ -f "/tmp/$fname" ] && file "/tmp/$fname" | grep -q "Zip"; then
+                  unzip -n -q "/tmp/$fname" -d "$ADDON_STAGE/" 2>/dev/null || true
+                  echo "  ✅ Extracted $fname"
+                else
+                  echo "  ⚠️ Downloaded file is not a valid zip: /tmp/$fname"
+                fi
+                rm -f "/tmp/$fname"
+                COUNT=$((COUNT+1))
+              else
+                echo "  ❌ Failed to download: $url"
+              fi
+            done < "$ADDONS_FILE"
+          fi
 
           MANIFEST=~/kodi/system/addon-manifest.xml
           INSTALL_ADDONS=~/kodi/cmake/installdata/common/addons.txt
@@ -469,56 +453,30 @@ jobs:
             for addon_dir in "$ADDON_STAGE"/*/; do
               [ -d "$addon_dir" ] || continue
               addon_id=$(basename "$addon_dir")
-              echo ""
               echo "  🔧 Integrating addon: $addon_id"
 
-              # 1. Copy addon files into source tree
               cp -a "$addon_dir" ~/kodi/addons/
-              echo "    ✅ Copied to ~/kodi/addons/$addon_id/"
 
-              # 2. Add to cmake install data list
               if [ -f "$INSTALL_ADDONS" ]; then
                 addon_entry="addons/${addon_id}/*"
                 if ! grep -qF "$addon_entry" "$INSTALL_ADDONS"; then
                   echo "$addon_entry" >> "$INSTALL_ADDONS"
-                  echo "    ✅ Added to cmake installdata/common/addons.txt"
-                else
-                  echo "    ℹ️ Already in cmake addons.txt"
                 fi
               fi
 
-              # 3. Register in addon-manifest.xml
               if [ -f "$MANIFEST" ]; then
                 if ! grep -q "<addon>${addon_id}</addon>" "$MANIFEST"; then
                   sed -i "s|</addons>|  <addon>${addon_id}</addon>\n</addons>|" "$MANIFEST"
-                  echo "    ✅ Registered in addon-manifest.xml"
-                else
-                  echo "    ℹ️ Already in addon-manifest.xml"
                 fi
               fi
             done
-
-            echo ""
-            echo "--- Verification ---"
-            echo "addon-manifest.xml tail:"
-            tail -5 "$MANIFEST" 2>/dev/null
-            echo "addons.txt tail:"
-            tail -5 "$INSTALL_ADDONS" 2>/dev/null
-            echo "Source addons/ (custom):"
-            for addon_dir in "$ADDON_STAGE"/*/; do
-              [ -d "$addon_dir" ] || continue
-              addon_id=$(basename "$addon_dir")
-              ls -d ~/kodi/addons/"$addon_id" 2>/dev/null && echo "  ✅ $addon_id present"
-            done
           fi
+          echo "✅ Addon staging complete"
 
       - name: Bake in advancedsettings.xml
         run: |
           SRC="${{ github.workspace }}/kodi-config/advancedsettings.xml"
           if [ -f "$SRC" ]; then
-            # Kodi reads advancedsettings.xml from userdata/ at runtime, not system/.
-            # The cmake install_data includes userdata/* (common.txt line 13),
-            # so files here get bundled into the APK assets automatically.
             mkdir -p ~/kodi/userdata
             cp "$SRC" ~/kodi/userdata/advancedsettings.xml
             echo "✅ advancedsettings.xml baked into userdata/"
@@ -536,47 +494,21 @@ jobs:
       - name: Bake in guisettings.xml (unknown sources + any user overrides)
         run: |
           UNKNOWN="${{ github.event.inputs.unknown_sources }}"
-
-          # Kodi generates guisettings.xml from scratch on first launch using the
-          # default values defined in system/settings/settings.xml. It does NOT
-          # read a pre-shipped guisettings.xml from assets. So to pre-enable
-          # unknown sources, we patch the default value in the settings definition.
           if [ "$UNKNOWN" = "true" ]; then
             SETTINGS_XML=~/kodi/system/settings/settings.xml
             if [ -f "$SETTINGS_XML" ]; then
-              # Change the default for addons.unknownsources from false to true.
-              # The setting block looks like:
-              #   <setting id="addons.unknownsources" type="boolean" ...>
-              #     ...
-              #     <default>false</default>
-              #     ...
-              #   </setting>
-              # We use a targeted sed that only changes <default> within the
-              # unknownsources setting block.
               sed -i '/<setting id="addons.unknownsources"/,/<\/setting>/ s|<default>false</default>|<default>true</default>|' "$SETTINGS_XML"
-              # Also change addons.updatemode from 0 (OFFICIAL_ONLY) to 1 (ANY_REPOSITORY)
-              # so that addons from third-party repos can receive updates.
               sed -i '/<setting id="addons.updatemode"/,/<\/setting>/ s|<default>0</default>|<default>1</default>|' "$SETTINGS_XML"
-              # Set Arctic: Zephyr - Reloaded as the active default skin on first launch
               sed -i '/<setting id="lookandfeel.skin"/,/<\/setting>/ s|<default>skin.estuary</default>|<default>skin.arctic.zephyr.mod</default>|' "$SETTINGS_XML"
-              echo "Verification:"
-              grep -A 5 'addons.unknownsources\|addons.updatemode\|lookandfeel.skin' "$SETTINGS_XML" | head -24
               echo "✅ Unknown sources: ENABLED + Update mode: ANY_REPOSITORY + Skin: Arctic Zephyr"
-            else
-              echo "⚠️ settings.xml not found at $SETTINGS_XML"
             fi
-          else
-            echo "✅ Unknown sources: disabled (default)"
           fi
 
-          # If the user has supplied a custom guisettings.xml, stage it for
-          # CopyUserDataIfNeeded — but note Kodi only auto-copies specific files
-          # (RssFeeds.xml, favourites.xml, Lircmap.xml), so this is best-effort.
           USERDATA_SRC="${{ github.workspace }}/kodi-config/guisettings.xml"
           if [ -f "$USERDATA_SRC" ]; then
             mkdir -p ~/kodi/userdata
             cp "$USERDATA_SRC" ~/kodi/userdata/guisettings.xml
-            echo "📋 Custom guisettings.xml staged in userdata/ (best-effort)"
+            echo "📋 Custom guisettings.xml staged in userdata/"
           fi
 
       - name: Cache source tarballs
@@ -604,10 +536,8 @@ jobs:
           NATIVE_BIN="$DEPENDS_PREFIX/x86_64-linux-gnu-native/bin"
 
           mkdir -p "$TARBALLS"
-
           TARGET_DIR="${{ steps.abi.outputs.target_dir }}"
 
-          # Cache hit is valid if the target prefix has libs (works for all ABIs)
           if [ "${{ steps.depends-cache.outputs.cache-hit }}" = "true" ] && \
              [ -d "$DEPENDS_PREFIX/$TARGET_DIR/lib" ] && \
              [ "$(ls -A $DEPENDS_PREFIX/$TARGET_DIR/lib 2>/dev/null)" ]; then
@@ -617,28 +547,20 @@ jobs:
             cd "$DEPENDS_DIR"
             ./bootstrap
 
-            # Patch Makefile.include.in so cmakebuildsys uses system cmake path
             sed -i "s|CMAKE=@prefix@/@tool_dir@/bin/cmake|CMAKE=$SYS_CMAKE|g" Makefile.include.in
-            echo "✅ Patched Makefile.include.in: CMAKE=$SYS_CMAKE"
 
-            # 1. Remove 'cmake' from the native Makefile dependency list.
             grep -v '^	cmake$' native/Makefile | \
               sed 's/ cmake / /g' | \
               sed 's/ cmake$//' | \
               sed 's/cmake \\//' > native/Makefile.tmp
             mv native/Makefile.tmp native/Makefile
-            echo "Removed cmake from native/Makefile — cmake refs remaining:"
-            grep -n "cmake" native/Makefile | head -5 || echo "  none"
 
-            # 2. Pre-install system cmake into the expected output location
             mkdir -p "$NATIVE_BIN"
             cp -f "$SYS_CMAKE" "$NATIVE_BIN/cmake"
             chmod +x "$NATIVE_BIN/cmake"
             mkdir -p "$DEPENDS_DIR/native/cmake"
             touch "$DEPENDS_DIR/native/cmake/.installed-x86_64-linux-native"
-            echo "Pre-installed system cmake at $NATIVE_BIN/cmake"
 
-            echo "⚙️ Configuring depends..."
             ./configure \
               --host="$HOST" \
               --with-sdk-path="$ANDROID_HOME" \
@@ -664,8 +586,6 @@ jobs:
             done
             sed -i '/^[[:space:]]*DEPENDS+=[[:space:]]*$/d' target/Makefile
             sed -i 's/  */ /g' target/Makefile
-            echo "Removed non-Android packages. Remaining package refs check:"
-            grep -n "samba\|libcdio\|libcec\|lirc\|libdvd\|wayland" target/Makefile | head -10 || echo "  none"
 
             mkdir -p "$NATIVE_BIN"
             ln -sf "$SYS_CMAKE" "$NATIVE_BIN/cmake"
@@ -689,10 +609,8 @@ jobs:
 
           mkdir -p "$NATIVE_BIN"
           ln -sf "$SYS_CMAKE" "$NATIVE_BIN/cmake"
-          echo "cmake: $($NATIVE_BIN/cmake --version | head -1)"
 
           if [ ! -f "$DEPENDS_DIR/Makefile.include" ]; then
-            echo "📦 Regenerating Makefile.include (not present after cache restore)..."
             cd "$DEPENDS_DIR"
             ./bootstrap
             sed -i "s|CMAKE=@prefix@/@tool_dir@/bin/cmake|CMAKE=$SYS_CMAKE|g" Makefile.include.in
@@ -705,7 +623,6 @@ jobs:
               --prefix="$DEPENDS_PREFIX" \
               --disable-gplv3 \
               --enable-debug=no
-            echo "✅ Makefile.include regenerated"
           fi
 
       - name: Generate CMake build files via cmakebuildsys
@@ -714,25 +631,17 @@ jobs:
           BUILD_DIR=$HOME/kodi-build
           DEPENDS_PREFIX=$HOME/kodi-depends
           NATIVE_BIN="$DEPENDS_PREFIX/x86_64-linux-gnu-native/bin"
-          SYS_CMAKE=$(which cmake)
           rm -rf "$BUILD_DIR"
           mkdir -p "$BUILD_DIR"
           export PATH="$NATIVE_BIN:$PATH"
-          echo "cmake in PATH: $(which cmake) — $(cmake --version | head -1)"
           cd $HOME/kodi
 
-          echo "Patching all core_require_dep → core_optional_dep in source tree..."
           grep -rl "core_require_dep" . --include="*.cmake" --include="CMakeLists.txt" 2>/dev/null | \
             xargs -r sed -i 's/core_require_dep(/core_optional_dep(/g'
-          echo "Patch complete. Remaining core_require_dep calls:"
-          grep -r "core_require_dep" . --include="*.cmake" --include="CMakeLists.txt" 2>/dev/null | head -5 || echo "  none"
 
           if [ -f cmake/modules/FindLibZip.cmake ]; then
-            echo "Patching FindLibZip.cmake to avoid hard GnuTLS dependency..."
             sed -i 's/find_package(GnuTLS MODULE REQUIRED)/find_package(GnuTLS MODULE QUIET)/' cmake/modules/FindLibZip.cmake
             sed -i '/set(CMAKE_ARGS -DBUILD_DOC=OFF/a\                 -DENABLE_GNUTLS=OFF\n                 -DENABLE_OPENSSL=ON\n                 -DENABLE_MBEDTLS=OFF\n                 -DENABLE_WINDOWS_CRYPTO=OFF\n                 -DENABLE_COMMONCRYPTO=OFF' cmake/modules/FindLibZip.cmake
-            echo "Patched lines:"
-            grep -n "GnuTLS\|ENABLE_GNUTLS\|ENABLE_OPENSSL\|ENABLE_MBEDTLS" cmake/modules/FindLibZip.cmake || true
           fi
 
           KODI_CMAKE_ARGS="-DCMAKE_BUILD_TYPE=Release"
@@ -756,20 +665,12 @@ jobs:
             2>&1 | tee ~/cmakebuildsys.log
           CMAKEGEN_EXIT=${PIPESTATUS[0]}
           set -e
-          if [ $CMAKEGEN_EXIT -ne 0 ]; then
-            echo "❌ cmakebuildsys failed (exit $CMAKEGEN_EXIT)"
-            echo "--- Full cmakebuildsys log ---"
-            cat ~/cmakebuildsys.log
-            exit $CMAKEGEN_EXIT
-          fi
-          if [ ! -f "$BUILD_DIR/Makefile" ]; then
-            echo "❌ cmakebuildsys did not produce a Makefile"
-            echo "--- Full cmakebuildsys log ---"
+          if [ $CMAKEGEN_EXIT -ne 0 ] || [ ! -f "$BUILD_DIR/Makefile" ]; then
+            echo "❌ cmakebuildsys failed"
             cat ~/cmakebuildsys.log
             exit 1
           fi
           echo "✅ CMake build files generated in $BUILD_DIR"
-          ls "$BUILD_DIR"
 
       - name: Create signing keystore
         run: |
@@ -796,8 +697,7 @@ jobs:
             -dname "CN=Android Debug,O=Android,C=US" \
             > /dev/null 2>&1
 
-          echo "✅ Signing keystores created:"
-          ls -la ~/.android
+          echo "✅ Signing keystores created"
 
       - name: Build Kodi
         run: |
@@ -854,10 +754,10 @@ jobs:
           SHARE_DIR="$PREFIX/share/kodi"
           if [ -d "$SHARE_DIR" ]; then
             mkdir -p "$SHARE_DIR/userdata"
-            [ -f "$ADV_SRC" ] && cp "$ADV_SRC" "$SHARE_DIR/userdata/advancedsettings.xml" && echo "✅ Injected advancedsettings.xml into PREFIX share"
-            [ -f "$SRC_SRC" ] && cp "$SRC_SRC" "$SHARE_DIR/userdata/sources.xml" && echo "✅ Injected sources.xml into PREFIX share"
-            [ -f "$GUI_SRC" ] && cp "$GUI_SRC" "$SHARE_DIR/userdata/guisettings.xml" && echo "✅ Injected custom guisettings.xml into PREFIX share"
-            [ -d "$USERDATA_DIR" ] && cp -a "$USERDATA_DIR/." "$SHARE_DIR/userdata/" && echo "✅ Injected custom userdata folder into PREFIX share"
+            [ -d "$USERDATA_DIR" ] && cp -a "$USERDATA_DIR/." "$SHARE_DIR/userdata/" && echo "✅ Injected bundled userdata folder into PREFIX share"
+            [ -f "$ADV_SRC" ] && cp -f "$ADV_SRC" "$SHARE_DIR/userdata/advancedsettings.xml"
+            [ -f "$SRC_SRC" ] && cp -f "$SRC_SRC" "$SHARE_DIR/userdata/sources.xml"
+            [ -f "$GUI_SRC" ] && cp -f "$GUI_SRC" "$SHARE_DIR/userdata/guisettings.xml"
             if [ -d "$ADDONS_STAGED" ] && [ "$(ls -A "$ADDONS_STAGED" 2>/dev/null)" ]; then
               mkdir -p "$SHARE_DIR/addons"
               cp -a "$ADDONS_STAGED/." "$SHARE_DIR/addons/"
@@ -868,20 +768,14 @@ jobs:
                   addon_id=$(basename "$addon_dir")
                   if ! grep -q "<addon>${addon_id}</addon>" "$MANIFEST"; then
                     sed -i "s|</addons>|  <addon>${addon_id}</addon>\n</addons>|" "$MANIFEST"
-                    echo "  📋 Registered ${addon_id} in PREFIX addon-manifest.xml"
                   fi
                 done
               fi
-
               echo "✅ Injected staged addons into PREFIX share"
             fi
-            echo "PREFIX share userdata contents:"
-            ls -la "$SHARE_DIR/userdata/" || true
-          else
-            echo "⚠️ PREFIX share dir not found at $SHARE_DIR"
           fi
 
-          # --- PHASE 2: Run make apk (bundle + shared + libs + python + java + gradle) ---
+          # --- PHASE 2: Run make apk ---
           cd "$KODI_SRC"
           make -C "$BUILD_DIR" apk 2>&1 | tee ~/apk-package.log
 
@@ -892,24 +786,21 @@ jobs:
           if [ -d "$ASSETS_DIR" ]; then
             mkdir -p "$ASSETS_DIR/userdata"
 
+            if [ -d "$USERDATA_DIR" ]; then
+              cp -a "$USERDATA_DIR/." "$ASSETS_DIR/userdata/"
+              echo "✅ Injected bundled userdata folder into packaging assets"
+              NEEDS_REPACK=true
+            fi
             if [ -f "$ADV_SRC" ]; then
               cp -f "$ADV_SRC" "$ASSETS_DIR/userdata/advancedsettings.xml"
-              echo "✅ Injected advancedsettings.xml into packaging assets"
               NEEDS_REPACK=true
             fi
             if [ -f "$SRC_SRC" ]; then
               cp -f "$SRC_SRC" "$ASSETS_DIR/userdata/sources.xml"
-              echo "✅ Injected sources.xml into packaging assets"
               NEEDS_REPACK=true
             fi
             if [ -f "$GUI_SRC" ]; then
               cp -f "$GUI_SRC" "$ASSETS_DIR/userdata/guisettings.xml"
-              echo "✅ Injected custom guisettings.xml into packaging assets"
-              NEEDS_REPACK=true
-            fi
-            if [ -d "$USERDATA_DIR" ]; then
-              cp -a "$USERDATA_DIR/." "$ASSETS_DIR/userdata/"
-              echo "✅ Injected custom userdata folder into packaging assets"
               NEEDS_REPACK=true
             fi
             if [ -d "$ADDONS_STAGED" ] && [ "$(ls -A "$ADDONS_STAGED" 2>/dev/null)" ]; then
@@ -922,52 +813,24 @@ jobs:
                   addon_id=$(basename "$addon_dir")
                   if ! grep -q "<addon>${addon_id}</addon>" "$MANIFEST"; then
                     sed -i "s|</addons>|  <addon>${addon_id}</addon>\n</addons>|" "$MANIFEST"
-                    echo "  📋 Registered ${addon_id} in addon-manifest.xml"
-                  else
-                    echo "  ℹ️ ${addon_id} already in addon-manifest.xml"
                   fi
                 done
-              else
-                echo "  ⚠️ addon-manifest.xml not found at $MANIFEST"
               fi
-
               echo "✅ Injected staged addons into packaging assets"
               NEEDS_REPACK=true
             fi
 
-            echo "--- Final packaging assets verification ---"
-            echo "userdata/:"
-            ls -la "$ASSETS_DIR/userdata/" 2>/dev/null || echo "  (empty)"
-            echo "addons/ (first 10):"
-            ls "$ASSETS_DIR/addons/" 2>/dev/null | head -10 || echo "  (none)"
-
-            TRIMMED=0
-
             if [ -d "$ASSETS_DIR/system/shaders/GL" ]; then
               rm -rf "$ASSETS_DIR/system/shaders/GL"
-              echo "🗑️ Removed system/shaders/GL/ (desktop OpenGL — Android uses GLES)"
-              TRIMMED=1
             fi
 
             for f in customcontroller.AppleRemote.xml customcontroller.SiriRemote.xml; do
-              if [ -f "$ASSETS_DIR/system/keymaps/$f" ]; then
-                rm -f "$ASSETS_DIR/system/keymaps/$f"
-                echo "🗑️ Removed system/keymaps/$f"
-                TRIMMED=1
-              fi
+              rm -f "$ASSETS_DIR/system/keymaps/$f"
             done
 
             for d in nyxboard osmc osmcv3 wetek-play; do
-              if [ -d "$ASSETS_DIR/system/keymaps/$d" ]; then
-                rm -rf "$ASSETS_DIR/system/keymaps/$d"
-                echo "🗑️ Removed system/keymaps/$d/"
-                TRIMMED=1
-              fi
+              rm -rf "$ASSETS_DIR/system/keymaps/$d"
             done
-
-            if [ "$TRIMMED" = "1" ]; then
-              NEEDS_REPACK=true
-            fi
 
             if [ "$NEEDS_REPACK" = "true" ]; then
               echo "🔄 Re-running gradle to include injected custom config..."
@@ -975,12 +838,8 @@ jobs:
               ANDROID_HOME="$ANDROID_SDK_ROOT" ./gradlew assembleRelease 2>&1 | tee -a ~/apk-package.log || \
               ANDROID_HOME="$ANDROID_SDK_ROOT" ./gradlew assembleDebug 2>&1 | tee -a ~/apk-package.log || true
             fi
-          else
-            echo "⚠️ Packaging assets dir not found at $ASSETS_DIR"
           fi
 
-          echo "--- APK search after packaging ---"
-          find ~ -name "*.apk" 2>/dev/null | grep -v ".gradle" | grep -v "/tmp/" | sort || echo "No APK found yet"
           echo "✅ Packaging step complete"
 
       - name: Locate built APK
@@ -995,10 +854,6 @@ jobs:
           if [ -z "$APK" ]; then
             echo "❌ No APK found. Logs:"
             tail -80 ~/apk-package.log 2>/dev/null || true
-            echo "--- Build dir contents ---"
-            ls -la $HOME/kodi-build/ 2>/dev/null || true
-            echo "--- Packaging dir contents ---"
-            ls -la $HOME/kodi/tools/android/packaging/ 2>/dev/null || true
             exit 1
           fi
           echo "✅ Found APK: $APK"
