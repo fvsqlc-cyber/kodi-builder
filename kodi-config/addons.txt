@@ -8,6 +8,7 @@ https://magnetic.website/__zips/script.module.resolveurl/script.module.resolveur
 https://magnetic.website/__zips/script.module.tabulate/script.module.tabulate-0.9.1.2.zip
 https://magnetic.website/repo/repository.Magnetic-1.1.0b.zip
 https://mirrors.kodi.tv/addons/omega/plugin.program.autocompletion/plugin.program.autocompletion-2.1.2.zip
+https://mirrors.kodi.tv/addons/omega/plugin.video.themoviedb.helper/plugin.video.themoviedb.helper-6.22.7.zip
 https://mirrors.kodi.tv/addons/omega/resource.images.studios.coloured/resource.images.studios.coloured-0.0.24.zip
 https://mirrors.kodi.tv/addons/omega/resource.images.weathericons.white/resource.images.weathericons.white-0.0.6.zip
 https://mirrors.kodi.tv/addons/omega/script.embuary.helper/script.embuary.helper-2.0.8.zip
