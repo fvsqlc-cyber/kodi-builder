@@ -82,6 +82,9 @@ jobs:
           rm -f /tmp/kodi-bundle.zip
           # Remove any stale generated skinshortcut cache files if present
           rm -f "${{ github.workspace }}/kodi-config/addons/skin.arctic.zephyr.mod/1080i/script-skinshortcuts-"*.xml
+          # Remove Windows-compiled binary addons (.dll/.exe) that crash Android CAddonMgr
+          find "${{ github.workspace }}/kodi-config/addons" -maxdepth 2 \( -name "*.dll" -o -name "*.exe" \) -exec dirname {} \; | sort -u | xargs -r rm -rf
+          rm -rf "${{ github.workspace }}/kodi-config/addons/inputstream."*
           echo "✅ Extracted kodi-bundle.zip into kodi-config/"
           ls -la "${{ github.workspace }}/kodi-config/"
           ls -la "${{ github.workspace }}/kodi-config/userdata/" 2>/dev/null || true
