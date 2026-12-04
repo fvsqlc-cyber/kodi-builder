@@ -101,10 +101,10 @@ jobs:
               -e 's|mode=search\.get_key_id&amp;media_type=movie|mode=search_history\&amp;action=movie|g' \
               -e 's|mode=search\.get_key_id&amp;media_type=tvshow|mode=search_history\&amp;action=tvshow|g' \
               "$SS"/*.DATA.xml
-            # skinshortcuts looks for <skin id>.properties; bundle has a misspelled copy
-            if [ -f "$SS/skin.artic.zephyr.mod.properties" ] && [ ! -f "$SS/skin.arctic.zephyr.mod.properties" ]; then
-              cp "$SS/skin.artic.zephyr.mod.properties" "$SS/skin.arctic.zephyr.mod.properties"
-            fi
+            # 'skin.artic...properties' is hand-written XML that Skin Shortcuts can't read
+            # (it expects JSON) and was never used on Windows. The .hash holds Windows
+            # paths; without it Skin Shortcuts simply builds the menu fresh on first run.
+            rm -f "$SS/skin.artic.zephyr.mod.properties" "$SS/skin.arctic.zephyr.mod.properties" "$SS"/*.hash
           fi
 
           # 2. Add-ons baked into the APK live at special://xbmc/addons, not special://home/addons.
@@ -362,23 +362,17 @@ jobs:
                   if marker in line:
                       out.append("")
                       out.append('  // Copy bundled userdata config files to profile on first launch')
-                      for rel in [
-                          "advancedsettings.xml",
-                          "sources.xml",
-                          "guisettings.xml",
-                          "Database/Addons33.db",
-                          "addon_data/plugin.video.pov/settings.xml",
-                          "addon_data/plugin.video.themoviedb.helper/settings.xml",
-                          "addon_data/script.embuary.info/settings.xml",
-                          "addon_data/script.skinshortcuts/mainmenu.DATA.xml",
-                          "addon_data/script.skinshortcuts/movies.DATA.xml",
-                          "addon_data/script.skinshortcuts/tvshows.DATA.xml",
-                          "addon_data/script.skinshortcuts/settings.DATA.xml",
-                          "addon_data/script.skinshortcuts/power.DATA.xml",
-                          "addon_data/script.skinshortcuts/skin.artic.zephyr.mod.properties",
-                          "addon_data/script.skinshortcuts/skin.arctic.zephyr.mod.properties",
-                      ]:
-                          out.append(f'  CUtil::CopyUserDataIfNeeded("special://masterprofile/", "{rel}");')
+                      # Copy EVERY file in the bundle's userdata (skin settings, add-on
+                      # settings, menus, databases), not a hand-picked list.
+                      import os
+                      ud = Path(os.environ["GITHUB_WORKSPACE"]) / "kodi-config" / "userdata"
+                      rels = {"advancedsettings.xml", "sources.xml", "guisettings.xml"}
+                      if ud.is_dir():
+                          rels |= {f.relative_to(ud).as_posix() for f in ud.rglob("*") if f.is_file()}
+                      for rel in sorted(rels):
+                          esc = rel.replace("\\", "\\\\").replace('"', '\\"')
+                          out.append(f'  CUtil::CopyUserDataIfNeeded("special://masterprofile/", "{esc}");')
+                      print(f"Will copy {len(rels)} userdata files on first launch")
               p.write_text("\n".join(out) + "\n")
               print("✅ Patched PlatformAndroid.cpp with CopyUserDataIfNeeded calls")
           else:
