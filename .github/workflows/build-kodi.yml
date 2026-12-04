@@ -110,13 +110,38 @@ jobs:
           # 2. Add-ons baked into the APK live at special://xbmc/addons, not special://home/addons.
           #    POV and TMDb Helper hardcode the home path for their own files (settings.xml,
           #    scraper modules, bundled players), so point them at the APK copy.
-          for a in plugin.video.pov plugin.video.themoviedb.helper; do
+          for a in plugin.video.pov plugin.video.themoviedb.helper plugin.video.madtitansports; do
             [ -d "$CFG/addons/$a" ] || continue
             find "$CFG/addons/$a" -name '*.py' -exec sed -i \
               -e 's|special://home/addons/packages/|__KEEP_PKG__|g' \
               -e 's|special://home/addons/|special://xbmc/addons/|g' \
               -e 's|__KEEP_PKG__|special://home/addons/packages/|g' {} +
           done
+
+          # 3. Mad Titan lists inputstream.adaptive / inputstream.ffmpegdirect as REQUIRED.
+          #    Those are the Windows .dll add-ons removed above, and Kodi refuses to run an
+          #    add-on with missing required deps. Mark them optional so Mad Titan opens.
+          MT="$CFG/addons/plugin.video.madtitansports/addon.xml"
+          if [ -f "$MT" ]; then
+            sed -i -E 's#<import addon="(inputstream\.(adaptive|ffmpegdirect))"[^/]*/>#<import addon="\1" optional="true" />#g' "$MT"
+            grep -n 'inputstream' "$MT"
+          fi
+
+          # 4. TMDb Helper needs a "player" file to hand widget tiles to POV; none existed.
+          PLAYERS="$CFG/userdata/addon_data/plugin.video.themoviedb.helper/players"
+          mkdir -p "$PLAYERS"
+          if [ ! -f "$PLAYERS/pov.json" ]; then
+            cat > "$PLAYERS/pov.json" <<'JSON'
+          {
+              "name": "POV",
+              "plugin": "plugin.video.pov",
+              "priority": 100,
+              "is_resolvable": "false",
+              "play_movie": "plugin://plugin.video.pov/?mode=play_media&mediatype=movie&tmdb_id={tmdb}",
+              "play_episode": "plugin://plugin.video.pov/?mode=play_media&mediatype=episode&tmdb_id={tmdb}&season={season}&episode={episode}"
+          }
+          JSON
+          fi
 
           # Fail the build if the bad search shortcut survived
           if grep -rq 'search\.get_key_id' "$SS" 2>/dev/null; then
