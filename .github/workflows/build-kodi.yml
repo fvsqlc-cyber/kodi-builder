@@ -115,8 +115,62 @@ jobs:
             find "$CFG/addons/$a" -name '*.py' -exec sed -i \
               -e 's|special://home/addons/packages/|__KEEP_PKG__|g' \
               -e 's|special://home/addons/|special://xbmc/addons/|g' \
-              -e 's|__KEEP_PKG__|special://home/addons/packages/|g' {} +
+              -e 's|__KEEP_PKG__|special://home/addons/packages/|g' \
+              -e 's|snodda/emoh//:laiceps|snodda/cmbx//:laiceps|g' {} +
           done
+          # Mad Titan hides the same path inside ENCRYPTED files (default.py = what Sports
+          # opens; resources/lib/gui_jet.py = its GUI front page). Decode any such file whose
+          # plain code contains special://home/addons, fix the path, and save it as plain code.
+          python3 - "$CFG/addons/plugin.video.madtitansports" <<'PYEOF'
+          import re, zlib, base64, hashlib, sys, pathlib
+          def peel(s):
+              for _ in range(300):
+                  m = re.search(r"exec\(\(_\)\(b?'([^']+)'\)\)", s)
+                  if not m: return s
+                  s = zlib.decompress(base64.b64decode(m.group(1)[::-1])).decode('utf-8')
+              return s
+          def xor_layer(s):
+              vals = dict(re.findall(r"(\w+)='([^']+)'", s)).values()
+              hexes = [v for v in vals if re.fullmatch(r'[0-9a-f]+', v)]
+              blob = [v for v in vals if not re.fullmatch(r'[0-9a-f]+', v)][0]
+              sv, pv, iv = [bytes.fromhex(h) for h in hexes[:3]]
+              si = sv + iv
+              t = hashlib.sha256(pv + si).digest()
+              for _ in range(10000): t = hashlib.sha256(t + si).digest()
+              k = t[:32] + iv
+              a = base64.b64decode(blob)
+              return zlib.decompress(bytes(b ^ k[j % len(k)] for j, b in enumerate(a))).decode('utf-8')
+          def decode(s):
+              s = peel(s); n = 0
+              while 'sha256' in s and 'b64decode' in s and n < 10:
+                  s = peel(xor_layer(s)); n += 1
+              return s
+          root = pathlib.Path(sys.argv[1])
+          if not root.is_dir(): sys.exit(0)
+          fixed = 0
+          for f in root.rglob('*.py'):
+              src = f.read_text(encoding='utf-8', errors='replace')
+              if 'exec((_)(' not in src: continue
+              try: plain = decode(src)
+              except Exception as e:
+                  print(f'skip {f.name}: {e}'); continue
+              if 'special://home/addons/' not in plain: continue
+              plain = plain.replace('special://home/addons/packages/', '__KEEP_PKG__')
+              plain = plain.replace('special://home/addons/', 'special://xbmc/addons/')
+              plain = plain.replace('__KEEP_PKG__', 'special://home/addons/packages/')
+              compile(plain, str(f), 'exec')   # fail the build if the decoded code is broken
+              f.write_text(plain, encoding='utf-8')
+              fixed += 1
+              print(f'Mad Titan: fixed hidden path in {f.relative_to(root)}')
+          print(f'Mad Titan: {fixed} encrypted file(s) fixed')
+          PYEOF
+
+          # POV writes its window/skin path BACKWARDS ('...snodda/emoh//:laiceps'[::-1]);
+          # the last rule above flips it too. Fail if any home-addons path survived.
+          if grep -rqE "special://home/addons/plugin\.video\.pov|snodda/emoh//:laiceps" \
+               "$CFG/addons/plugin.video.pov" --include=*.py; then
+            echo "❌ POV still points at special://home/addons"; exit 1
+          fi
 
           # 3. Mad Titan lists inputstream.adaptive / inputstream.ffmpegdirect as REQUIRED.
           #    Those are the Windows .dll add-ons removed above, and Kodi refuses to run an
@@ -433,17 +487,17 @@ jobs:
             )
             for d in "${!LAUNCHER_SIZES[@]}"; do
               if [ -d "$MEDIA/$d" ]; then
-                convert "$ICON" -resize "${LAUNCHER_SIZES[$d]}x${LAUNCHER_SIZES[$d]}" "$MEDIA/$d/ic_launcher.png"
+                convert "$ICON" -resize "${LAUNCHER_SIZES[$d]}x${LAUNCHER_SIZES[$d]}" -background black -gravity center -extent "${LAUNCHER_SIZES[$d]}x${LAUNCHER_SIZES[$d]}" "$MEDIA/$d/ic_launcher.png"
               fi
             done
             if [ -d "$MEDIA/drawable-xhdpi" ]; then
-              convert "$ICON" -resize 320x180 -background none -gravity center -extent 320x180 "$MEDIA/drawable-xhdpi/banner.png"
+              convert "$ICON" -resize 320x180 -background black -gravity center -extent 320x180 "$MEDIA/drawable-xhdpi/banner.png"
             fi
             for size in 16 32 48 80 120 256; do
-              convert "$ICON" -resize "${size}x${size}" ~/kodi/media/icon${size}x${size}.png
+              convert "$ICON" -resize "${size}x${size}" -background black -gravity center -extent "${size}x${size}" ~/kodi/media/icon${size}x${size}.png
             done
-            convert "$ICON" -resize 320x180 -background none -gravity center -extent 320x180 ~/kodi/media/banner.png
-            convert "$ICON" -resize 128x128 ~/kodi/media/vendor_icon.png
+            convert "$ICON" -resize 320x180 -background black -gravity center -extent 320x180 ~/kodi/media/banner.png
+            convert "$ICON" -resize 128x128 -background black -gravity center -extent 128x128 ~/kodi/media/vendor_icon.png
             convert "$ICON" -resize 128x128 -background none -gravity center -extent 465x128 ~/kodi/media/vendor_logo.png
             echo "✅ Custom icon applied to all branding images"
           else
